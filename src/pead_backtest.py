@@ -4,7 +4,8 @@ Shares-Only Multi-Week Post-Earnings Announcement Drift (PEAD) Backtester.
 Part 1: Event-study diagnostics (signal & horizon discovery, strict anti-lookahead,
         ADV stratification for 5a, 5b Below 200-SMA, and 2b SUE Top 10%).
 Part 2: Daily-marked compounded portfolio simulator testing Cohort 5b (Below 200-SMA)
-        and Cohort 2b (SUE Top 10%) with SGOV idle cash yield, realistic slippage,
+        and Cohort 2b (SUE Top 10%) with configurable idle cash parking
+        (SGOV, SPY, or lagged SPY/SGOV SMA200 switch), realistic slippage,
         exit bake-off, regime gating, IS/OOS splits, outlier sensitivity, and
         survivorship-bias audit.
 
@@ -319,6 +320,8 @@ class SimConfig:
     min_adv_dollar: float = 5_000_000.0
     rank_by: str = "c2c_pct"
     initial_capital: float = 100_000.0
+    idle_mode: str = "sgov"         # "sgov", "spy", or "spy_sma200"
+    idle_slippage_bps: float = 2.0  # ETF friction per side for SPY/SGOV switch & funding
 
 
 @dataclass
@@ -351,6 +354,8 @@ def _build_signal_mask(pead_df: pd.DataFrame, cfg: SimConfig) -> pd.Series:
         sig_mask = pead_df["is_sue_top10"]
     elif cfg.signal_mode == "sue_top10_below_sma200":
         sig_mask = pead_df["is_sue_top10"] & (pead_df["dist_sma200"] <= 0)
+    elif cfg.signal_mode == "none":
+        return pd.Series(False, index=pead_df.index)
     else:
         raise ValueError(f"Unknown signal_mode: {cfg.signal_mode}")
 
@@ -371,7 +376,7 @@ def simulate_portfolio(
     """
     Daily-marked compounded portfolio simulator.
     - Enters at Close(post_date) with slippage.
-    - Idle cash earns daily SGOV total return.
+    - Idle cash earns SGOV, SPY, or strictly 1-day-lagged SPY/SGOV SMA200 switch return.
     - Trailing stop (12%) & SMA20 exits trigger at EOD and execute at NEXT DAY OPEN.
     - Fixed time & pre-next-earnings exits execute at EOD close.
     """
@@ -392,7 +397,16 @@ def simulate_portfolio(
     cal_dates = spy_df.loc[(spy_df["date"] >= start_dt) & (spy_df["date"] <= end_dt), "date"].tolist()
 
     sgov_ret_map = sgov_df.set_index("date")["close"].pct_change().fillna(0.0).to_dict()
+    spy_close_s = spy_df.set_index("date")["close"].astype(float)
+    spy_ret_map = spy_close_s.pct_change().fillna(0.0).to_dict()
+    # Strictly lagged by 1 trading day (no look-ahead): t-1 close vs. SMA200 governs day t idle return
+    spy_sma200 = spy_close_s.rolling(200, min_periods=150).mean()
+    spy_above_prev = (spy_close_s > spy_sma200).shift(1)
+    spy_above_prev_map = {dt: bool(val) for dt, val in spy_above_prev.items() if pd.notna(val)}
+
     slip = cfg.slippage_bps_per_side / 10_000.0
+    etf_slip = cfg.idle_slippage_bps / 10_000.0
+    prev_idle_asset: Optional[str] = None
 
     cash = cfg.initial_capital
     positions: Dict[str, Position] = {}
@@ -400,8 +414,29 @@ def simulate_portfolio(
     equity_rows: List[dict] = []
 
     for dt in cal_dates:
-        # 1. Idle cash earns daily SGOV return
-        cash *= (1.0 + float(sgov_ret_map.get(dt, 0.0)))
+        # 1. Idle cash earns SGOV, SPY, or lagged SPY/SGOV SMA200 switch return
+        if cfg.idle_mode == "sgov":
+            target_idle = "SGOV"
+            idle_ret = float(sgov_ret_map.get(dt, 0.0))
+        elif cfg.idle_mode == "spy":
+            target_idle = "SPY"
+            idle_ret = float(spy_ret_map.get(dt, 0.0))
+        elif cfg.idle_mode == "spy_sma200":
+            if bool(spy_above_prev_map.get(dt, False)):
+                target_idle = "SPY"
+                idle_ret = float(spy_ret_map.get(dt, 0.0))
+            else:
+                target_idle = "SGOV"
+                idle_ret = float(sgov_ret_map.get(dt, 0.0))
+        else:
+            raise ValueError(f"Unknown idle_mode: {cfg.idle_mode}")
+
+        # Charge round-trip ETF switch cost when rotating SPY <-> SGOV
+        if prev_idle_asset is not None and target_idle != prev_idle_asset:
+            cash *= (1.0 - 2.0 * etf_slip)
+        prev_idle_asset = target_idle
+
+        cash *= (1.0 + idle_ret)
 
         # 2. Execute pending next-day-open exits (from prior EOD trailing stop / SMA20 trigger)
         for sym in list(positions.keys()):
@@ -413,7 +448,7 @@ def simulate_portfolio(
                 continue
             exit_px = float(px.at[dt, "open"]) * (1.0 - slip)
             proceeds = pos.shares * exit_px
-            cash += proceeds
+            cash += proceeds * (1.0 - etf_slip) if target_idle == "SPY" else proceeds
             ret = (exit_px / pos.entry_price) - 1.0
             trades_log.append(
                 {
@@ -448,7 +483,7 @@ def simulate_portfolio(
             if hit_pre_earn or hit_time:
                 exit_px = close_px * (1.0 - slip)
                 proceeds = pos.shares * exit_px
-                cash += proceeds
+                cash += proceeds * (1.0 - etf_slip) if target_idle == "SPY" else proceeds
                 ret = (exit_px / pos.entry_price) - 1.0
                 trades_log.append(
                     {
@@ -496,13 +531,14 @@ def simulate_portfolio(
                 if dt not in px.index:
                     continue
 
-                alloc = min(slot_budget, cash)
+                cost_mult = (1.0 + etf_slip) if target_idle == "SPY" else 1.0
+                alloc = min(slot_budget, cash / cost_mult)
                 if alloc < 100.0:
                     break
 
                 entry_px = float(px.at[dt, "close"]) * (1.0 + slip)
                 shares = alloc / entry_px
-                cash -= alloc
+                cash -= alloc * cost_mult
                 next_pre = srow.next_earnings_pre_date if pd.notna(srow.next_earnings_pre_date) else None
                 eps_surp = float(srow.eps_surprise_pct) if pd.notna(srow.eps_surprise_pct) else np.nan
 
@@ -611,7 +647,7 @@ def run_portfolio_bakeoff(
     qqq_df: pd.DataFrame,
     sgov_df: pd.DataFrame,
 ) -> None:
-    """Run Part 2 portfolio bake-off focused on Cohort 5b (Below 200-SMA) & Cohort 2b (SUE Top 10%)."""
+    """Run Part 2 portfolio bake-off focused on 5b, 2b, 2b+Below200, and idle-cash modes."""
     configs = [
         # --- Cohort 5b: 2F PEAD(5/5) + Below 200-SMA ---
         SimConfig("5b Below200 | 40d  | 10sl | Regime | 10bps", signal_mode="two_factor_below_sma200", max_positions=10, hold_days=40, exit_mode="fixed", regime_gated=True, rank_by="c2c_pct"),
@@ -640,6 +676,22 @@ def run_portfolio_bakeoff(
         SimConfig("2b+Below200 (rk=C2C) | 60d | 10sl | Unfilt", signal_mode="sue_top10_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct"),
         SimConfig("2b+Below200 (rk=C2C) | 60d | 10sl | $25M+",  signal_mode="sue_top10_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0),
         SimConfig("2b+Below200 (rk=C2C) | 60d | 15sl | $25M+",  signal_mode="sue_top10_below_sma200", max_positions=15, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0),
+
+        # --- Idle Cash Parking Tests: SGOV vs. SPY vs. SPY/SGOV SMA200 Switch ---
+        SimConfig("5b Unfilt $25M+ | 60d | Idle: SGOV",    signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="sgov"),
+        SimConfig("5b Unfilt $25M+ | 60d | Idle: SPY",     signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy"),
+        SimConfig("5b Unfilt $25M+ | 60d | Idle: SPY/SMA", signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy_sma200"),
+
+        SimConfig("5b Regime $25M+ | 60d | Idle: SGOV",    signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=True,  rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="sgov"),
+        SimConfig("5b Regime $25M+ | 60d | Idle: SPY",     signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=True,  rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy"),
+        SimConfig("5b Regime $25M+ | 60d | Idle: SPY/SMA", signal_mode="two_factor_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=True,  rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy_sma200"),
+
+        SimConfig("2b+Bel200 $25M+ | 60d | Idle: SGOV",    signal_mode="sue_top10_below_sma200",  max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="sgov"),
+        SimConfig("2b+Bel200 $25M+ | 60d | Idle: SPY",     signal_mode="sue_top10_below_sma200",  max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy"),
+        SimConfig("2b+Bel200 $25M+ | 60d | Idle: SPY/SMA", signal_mode="sue_top10_below_sma200",  max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0, idle_mode="spy_sma200"),
+
+        # --- 0-Trade Control: Pure SPY/SGOV SMA200 Switcher ---
+        SimConfig("Bench: Pure SPY/SGOV SMA200 (0 tr)",    signal_mode="none", idle_mode="spy_sma200"),
     ]
 
     summary_rows = []
@@ -692,13 +744,13 @@ def run_portfolio_bakeoff(
 
     summary_df = pd.DataFrame(summary_rows).set_index("Strategy")
     print("\n" + "=" * 124)
-    print("PART 2A: PORTFOLIO SIMULATOR BAKE-OFF — 5b (Below 200-SMA) & 2b (SUE Top 10%)  [IS < 2025-01-01 | OOS >= 2025-01-01]")
+    print("PART 2A: PORTFOLIO SIMULATOR BAKE-OFF — 5b, 2b, 2b+Below200 & Idle Modes  [IS < 2025-01-01 | OOS >= 2025-01-01]")
     print("=" * 124)
     print(summary_df.to_string(float_format=lambda x: f"{x:,.2f}"))
 
     candidates = [
         r for r in summary_rows
-        if not r["Strategy"].startswith("Benchmark")
+        if not r["Strategy"].startswith(("Benchmark", "Bench:"))
         and "25bps" not in r["Strategy"]
         and "(ref)" not in r["Strategy"]
     ]
@@ -781,7 +833,7 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
-    parser = argparse.ArgumentParser(description="Run Shares-Only PEAD Event Study & Portfolio Backtest (5b & 2b).")
+    parser = argparse.ArgumentParser(description="Run Shares-Only PEAD Event Study & Portfolio Backtest.")
     parser.add_argument("--events", type=Path, default=DEFAULT_EVENTS_PATH)
     parser.add_argument("--min-adv", type=float, default=5_000_000.0)
     parser.add_argument("--min-quarters", type=int, default=4)
