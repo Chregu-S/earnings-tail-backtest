@@ -69,8 +69,16 @@ def _prepare_ohlcv_features(ohlcv: pd.DataFrame) -> pd.DataFrame:
     sma_200 = close.rolling(200, min_periods=150).mean()
     df["dist_sma200"] = (close - sma_200) / sma_200
 
+    df["ret_20d_pre"] = (close / close.shift(20)) - 1.0
+
     log_ret = np.log(close / close.shift(1))
     df["rv_20d_pre"] = log_ret.rolling(20, min_periods=15).std() * np.sqrt(252.0)
+    df["rv_120d_pre"] = log_ret.rolling(120, min_periods=60).std() * np.sqrt(252.0)
+    df["vol_compression_pre"] = np.where(
+        df["rv_120d_pre"] > 0,
+        df["rv_20d_pre"] / df["rv_120d_pre"],
+        np.nan,
+    )
 
     return df
 
@@ -146,6 +154,8 @@ def _build_ticker_events(symbol: str) -> Optional[pd.DataFrame]:
         if close_pre <= 0 or np.isnan(close_pre) or np.isnan(close_post):
             continue
 
+        eps_surp = erow.get("eps_surprise_pct", np.nan)
+
         rows.append(
             {
                 "ticker": symbol,
@@ -163,8 +173,13 @@ def _build_ticker_events(symbol: str) -> Optional[pd.DataFrame]:
                 "adv_20d_dollar": float(pre_row["adv_20d_dollar"]) if pd.notna(pre_row["adv_20d_dollar"]) else np.nan,
                 "drawdown_6m": float(pre_row["drawdown_6m"]) if pd.notna(pre_row["drawdown_6m"]) else np.nan,
                 "dist_sma200": float(pre_row["dist_sma200"]) if pd.notna(pre_row["dist_sma200"]) else np.nan,
+                "ret_20d_pre": float(pre_row["ret_20d_pre"]) if pd.notna(pre_row["ret_20d_pre"]) else np.nan,
                 "rv_20d_pre": float(pre_row["rv_20d_pre"]) if pd.notna(pre_row["rv_20d_pre"]) else np.nan,
-                # Post-event targets
+                "vol_compression_pre": (
+                    float(pre_row["vol_compression_pre"]) if pd.notna(pre_row["vol_compression_pre"]) else np.nan
+                ),
+                # Post-event targets & actuals (never used as current-event features)
+                "eps_surprise_pct": float(eps_surp) if pd.notna(eps_surp) else np.nan,
                 "gap_pct": (open_post - close_pre) / close_pre,
                 "c2c_pct": (close_post - close_pre) / close_pre,
                 "max_intraday_pct": (high_post - close_pre) / close_pre,
@@ -176,26 +191,34 @@ def _build_ticker_events(symbol: str) -> Optional[pd.DataFrame]:
 
     ev = pd.DataFrame(rows).sort_values("earnings_date").reset_index(drop=True)
 
-    # Strictly shifted historical earnings move baselines (never includes current event)
+    # Strictly shifted historical earnings baselines (never includes current event)
     ev["prior_quarters_count"] = np.arange(len(ev), dtype=int)
     c2c_vals = ev["c2c_pct"].to_numpy(dtype=float)
     abs_c2c = np.abs(c2c_vals)
+    eps_vals = ev["eps_surprise_pct"].to_numpy(dtype=float)
 
     med_abs_8q = np.full(len(ev), np.nan, dtype=float)
     upside_pops_8q = np.full(len(ev), np.nan, dtype=float)
+    eps_beat_4q = np.full(len(ev), np.nan, dtype=float)
 
     for i in range(len(ev)):
-        start = max(0, i - 8)
-        prior_abs = abs_c2c[start:i]
-        prior_c2c = c2c_vals[start:i]
+        start_8 = max(0, i - 8)
+        prior_abs = abs_c2c[start_8:i]
+        prior_c2c = c2c_vals[start_8:i]
         if len(prior_abs) >= 4:
             med = float(np.nanmedian(prior_abs))
             med_abs_8q[i] = med
             if med > 0:
                 upside_pops_8q[i] = float(np.sum(prior_c2c > (1.5 * med)))
 
+        start_4 = max(0, i - 4)
+        prior_eps = eps_vals[start_4:i]
+        if np.sum(~np.isnan(prior_eps)) >= 2:
+            eps_beat_4q[i] = float(np.nansum(prior_eps > 0.0))
+
     ev["median_abs_move_8q"] = med_abs_8q
     ev["upside_pop_count_8q"] = upside_pops_8q
+    ev["eps_beat_count_4q"] = eps_beat_4q
     ev["tail_multiple"] = np.where(
         ev["median_abs_move_8q"] > 0,
         ev["c2c_pct"] / ev["median_abs_move_8q"],
