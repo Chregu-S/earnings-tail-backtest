@@ -89,6 +89,7 @@ def get_universe(test: bool = False) -> List[str]:
         "Fetched universe: %d S&P 500 + %d S&P 400 + %d S&P 600 -> %d unique tickers.",
         len(sp500),
         len(sp400),
+        len(sp600),
         len(combined),
     )
     return combined
