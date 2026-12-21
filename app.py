@@ -380,4 +380,133 @@ def main() -> None:
 
     season_rows = []
     for q in selected_quarters:
-        q_all = scored_df
+        q_all = scored_df[scored_df["calendar_quarter"] == q]
+        q_top = top_df[top_df["calendar_quarter"] == q]
+        if q_all.empty:
+            continue
+        season_rows.append(
+            {
+                "calendar_quarter": q,
+                "top_hit_15": 100.0 * float((q_top[target_col] > 0.15).mean()) if not q_top.empty else 0.0,
+                "base_hit_15": 100.0 * float((q_all[target_col] > 0.15).mean()),
+                "top_n_count": len(q_top),
+            }
+        )
+
+    season_df = pd.DataFrame(season_rows)
+    fig_stab = go.Figure()
+    fig_stab.add_trace(
+        go.Bar(
+            x=season_df["calendar_quarter"],
+            y=season_df["top_hit_15"],
+            name=f"Top-{top_n} > +15% Hit Rate",
+            marker_color="#2563eb",
+            customdata=season_df["top_n_count"],
+            hovertemplate="<b>%{x}</b><br>Top-N > +15%: %{y:.1f}%<br>Events: %{customdata}<extra></extra>",
+        )
+    )
+    fig_stab.add_trace(
+        go.Scatter(
+            x=season_df["calendar_quarter"],
+            y=season_df["base_hit_15"],
+            name="Universe Baseline > +15%",
+            mode="lines+markers",
+            line=dict(color="#f59e0b", width=2.5),
+            hovertemplate="<b>%{x}</b><br>Baseline > +15%: %{y:.1f}%<extra></extra>",
+        )
+    )
+    fig_stab.update_layout(
+        xaxis_title="Calendar Quarter",
+        yaxis_title="> +15% Hit Rate (%)",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(l=20, r=20, t=40, b=20),
+        height=380,
+    )
+    st.plotly_chart(fig_stab, width="stretch")
+
+    # ------------------------------------------------------------------
+    # Data Explorer Table
+    # ------------------------------------------------------------------
+    st.divider()
+    st.subheader("4. Historical Events Explorer")
+
+    f1, f2, f3 = st.columns([2, 2, 1])
+    with f1:
+        ticker_filter = st.text_input("Filter by Ticker (comma-separated, e.g. NVDA, SMCI)", "")
+    with f2:
+        quarter_filter = st.multiselect(
+            "Filter by Calendar Quarter",
+            options=selected_quarters,
+            default=[],
+        )
+    with f3:
+        only_top_n = st.checkbox(f"Only Top-{top_n} / Q", value=True)
+
+    table_df = top_df.copy() if only_top_n else scored_df.copy()
+
+    if ticker_filter.strip():
+        wanted = {t.strip().upper() for t in ticker_filter.split(",") if t.strip()}
+        table_df = table_df[table_df["ticker"].isin(wanted)]
+
+    if quarter_filter:
+        table_df = table_df[table_df["calendar_quarter"].isin(quarter_filter)]
+
+    display_cols = [
+        "ticker",
+        "earnings_date",
+        "calendar_quarter",
+        "timing",
+        "composite_score",
+        "score_quintile",
+        "drawdown_6m",
+        "upside_pop_count_8q",
+        "eps_beat_count_4q",
+        "vol_compression_pre",
+        "ret_20d_pre",
+        "median_abs_move_8q",
+        target_col,
+        "tail_multiple",
+    ]
+    display_cols = [c for c in display_cols if c in table_df.columns]
+
+    view_df = (
+        table_df[display_cols]
+        .sort_values("composite_score", ascending=False)
+        .head(500)
+        .copy()
+    )
+
+    pct_cols = ["drawdown_6m", "ret_20d_pre", "median_abs_move_8q", target_col]
+    for col in pct_cols:
+        if col in view_df.columns:
+            view_df[col] = view_df[col] * 100.0
+
+    view_df["earnings_date"] = view_df["earnings_date"].dt.strftime("%Y-%m-%d")
+
+    col_config = {
+        "ticker": st.column_config.TextColumn("Ticker"),
+        "earnings_date": st.column_config.TextColumn("Earnings Date"),
+        "calendar_quarter": st.column_config.TextColumn("Quarter"),
+        "timing": st.column_config.TextColumn("Timing"),
+        "composite_score": st.column_config.NumberColumn("Score", format="%.1f"),
+        "score_quintile": st.column_config.TextColumn("Quintile"),
+        "drawdown_6m": st.column_config.NumberColumn("6m DD (%)", format="%.1f%%"),
+        "upside_pop_count_8q": st.column_config.NumberColumn("Upside Pops (8Q)", format="%.0f"),
+        "eps_beat_count_4q": st.column_config.NumberColumn("EPS Beats (4Q)", format="%.0f"),
+        "vol_compression_pre": st.column_config.NumberColumn("Vol Comp (20/120)", format="%.2f"),
+        "ret_20d_pre": st.column_config.NumberColumn("20d Drift (%)", format="%+.1f%%"),
+        "median_abs_move_8q": st.column_config.NumberColumn("Med Abs Move (%)", format="%.1f%%"),
+        target_col: st.column_config.NumberColumn(TARGET_LABELS[target_col], format="%+.1f%%"),
+        "tail_multiple": st.column_config.NumberColumn("Tail Multiple (x)", format="%.2fx"),
+    }
+
+    st.dataframe(
+        view_df,
+        column_config=col_config,
+        width="stretch",
+        hide_index=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
