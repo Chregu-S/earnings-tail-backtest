@@ -82,10 +82,11 @@ def get_universe(test: bool = False) -> List[str]:
 
     sp500 = _fetch_wiki_tickers(WIKI_SP500_URL, table_index=0)
     sp400 = _fetch_wiki_tickers(WIKI_SP400_URL, table_index=0)
+    sp600 = _fetch_wiki_tickers(WIKI_SP600_URL, table_index=0)
 
-    combined = sorted(set(sp500 + sp400))
+    combined = sorted(set(sp500 + sp400 + sp600))
     logger.info(
-        "Fetched universe: %d S&P 500 + %d S&P 400 -> %d unique tickers.",
+        "Fetched universe: %d S&P 500 + %d S&P 400 + %d S&P 600 -> %d unique tickers.",
         len(sp500),
         len(sp400),
         len(combined),
