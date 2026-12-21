@@ -7,3 +7,5 @@ lxml>=5.1.0
 html5lib>=1.1
 tqdm>=4.66.0
 python-dotenv>=1.0.0
+streamlit>=1.40.0
+plotly>=5.24.0
