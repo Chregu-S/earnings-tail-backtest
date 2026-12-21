@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 WIKI_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 WIKI_SP400_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"
+WIKI_SP600_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies"
 
 # Diverse 20-ticker test universe for rapid (<30s) pipeline validation
 TEST_UNIVERSE: List[str] = [
