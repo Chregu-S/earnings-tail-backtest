@@ -1,0 +1,9 @@
+pandas>=2.2.0
+numpy>=1.26.0
+pyarrow>=15.0.0
+yfinance>=0.2.50
+requests>=2.31.0
+lxml>=5.1.0
+html5lib>=1.1
+tqdm>=4.66.0
+python-dotenv>=1.0.0
