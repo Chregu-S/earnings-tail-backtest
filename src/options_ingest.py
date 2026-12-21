@@ -376,7 +376,7 @@ def build_manifest(
     required_fields = [
         "calendar_quarter",
         "adv_20d_dollar",
-        "prior_quarters",
+        "prior_quarters_count",  # <-- was "prior_quarters"
         "timing_inferred",
         "drawdown_6m",
         "upside_pop_count_8q",
@@ -408,8 +408,10 @@ def build_manifest(
     LOG.info("Filter adv_20d_dollar >= %.0f: %d -> %d", MIN_ADV_20D_DOLLAR, n1, len(work))
 
     n2 = len(work)
-    work = work.loc[pd.to_numeric(work["prior_quarters"], errors="coerce") >= MIN_PRIOR_QUARTERS].copy()
-    LOG.info("Filter prior_quarters >= %d: %d -> %d", MIN_PRIOR_QUARTERS, n2, len(work))
+    work = work.loc[
+        pd.to_numeric(work["prior_quarters_count"], errors="coerce") >= MIN_PRIOR_QUARTERS
+    ].copy()
+    LOG.info("Filter prior_quarters_count >= %d: %d -> %d", MIN_PRIOR_QUARTERS, n2, len(work))
 
     n3 = len(work)
     work = work.loc[work["timing_inferred"].fillna(True).eq(False)].copy()
