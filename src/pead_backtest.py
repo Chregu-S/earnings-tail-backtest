@@ -634,6 +634,12 @@ def run_portfolio_bakeoff(
 
         # --- Reference: Previous 5a winner ---
         SimConfig("5a Above200 (ref) | Tr12 | 10sl | Regime", signal_mode="two_factor_above_sma200", max_positions=10, hold_days=60, exit_mode="trail_12", regime_gated=True, rank_by="c2c_pct"),
+
+        # --- Untested Part 1C Winner: 2b (SUE Top 10%) + Below 200-SMA ---
+        SimConfig("2b+Below200 (rk=C2C) | 40d | 10sl | Unfilt", signal_mode="sue_top10_below_sma200", max_positions=10, hold_days=40, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct"),
+        SimConfig("2b+Below200 (rk=C2C) | 60d | 10sl | Unfilt", signal_mode="sue_top10_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct"),
+        SimConfig("2b+Below200 (rk=C2C) | 60d | 10sl | $25M+",  signal_mode="sue_top10_below_sma200", max_positions=10, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0),
+        SimConfig("2b+Below200 (rk=C2C) | 60d | 15sl | $25M+",  signal_mode="sue_top10_below_sma200", max_positions=15, hold_days=60, exit_mode="fixed", regime_gated=False, rank_by="c2c_pct", min_adv_dollar=25_000_000.0),
     ]
 
     summary_rows = []
