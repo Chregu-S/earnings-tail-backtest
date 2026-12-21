@@ -145,7 +145,7 @@ def main() -> None:
         )
         exclude_inferred = st.checkbox(
             "Exclude inferred BMO/AMC timestamps",
-            value=False,
+            value=True,
         )
 
         st.divider()
@@ -153,12 +153,15 @@ def main() -> None:
         st.caption("Raw weights are automatically normalized to 100%.")
 
         w_dd = st.slider("6m Drawdown (deeper = higher)", 0, 100, 25, 5)
-        w_sma = st.slider("Dist. to 200 SMA (lower = higher)", 0, 100, 20, 5)
-        w_gm = st.slider("Gross Margin (higher = higher)", 0, 100, 20, 5)
-        w_pop = st.slider("Historical Upside Pops (8Q)", 0, 100, 20, 5)
+        w_pop = st.slider("Historical Upside Pops (8Q)", 0, 100, 25, 5)
+        w_eps = st.slider("EPS Beat Streak (4Q, more = higher)", 0, 100, 20, 5)
+        w_vol = st.slider("Vol Compression (20d/120d, tighter = higher)", 0, 100, 15, 5)
+        w_ret20 = st.slider("20d Pre-Earnings Drift (selloff = higher)", 0, 100, 15, 5)
+        w_sma = st.slider("Dist. to 200 SMA (lower = higher)", 0, 100, 0, 5)
+        w_gm = st.slider("Gross Margin (higher = higher)", 0, 100, 0, 5)
 
         if has_dtc:
-            w_dtc = st.slider("Days to Cover (Short Interest)", 0, 100, 15, 5)
+            w_dtc = st.slider("Days to Cover (Short Interest)", 0, 100, 0, 5)
         else:
             w_dtc = 0
             st.slider(
@@ -169,26 +172,37 @@ def main() -> None:
                 disabled=True,
             )
 
-        total_w = w_dd + w_sma + w_gm + w_pop + w_dtc
+        total_w = w_dd + w_pop + w_eps + w_vol + w_ret20 + w_sma + w_gm + w_dtc
         if total_w == 0:
             st.warning("All weights are 0. Set at least one weight > 0.")
             st.stop()
 
         norm_weights = ScoreWeights(
             drawdown_6m=w_dd / total_w,
+            upside_pop_count_8q=w_pop / total_w,
+            eps_beat_count_4q=w_eps / total_w,
+            vol_compression_pre=w_vol / total_w,
+            ret_20d_pre=w_ret20 / total_w,
             dist_sma200=w_sma / total_w,
             gross_margin_pre=w_gm / total_w,
-            upside_pop_count_8q=w_pop / total_w,
             dtc_pre=w_dtc / total_w,
         )
 
-        st.caption(
-            f"**Normalized:** DD `{norm_weights.drawdown_6m:.0%}` | "
-            f"SMA `{norm_weights.dist_sma200:.0%}` | "
-            f"GM `{norm_weights.gross_margin_pre:.0%}` | "
-            f"Pops `{norm_weights.upside_pop_count_8q:.0%}`"
-            + (f" | DTC `{norm_weights.dtc_pre:.0%}`" if has_dtc else "")
-        )
+        active_parts = [
+            f"{lbl} `{val:.0%}`"
+            for lbl, val in [
+                ("DD", norm_weights.drawdown_6m),
+                ("Pops", norm_weights.upside_pop_count_8q),
+                ("EPS", norm_weights.eps_beat_count_4q),
+                ("VolC", norm_weights.vol_compression_pre),
+                ("20d", norm_weights.ret_20d_pre),
+                ("SMA", norm_weights.dist_sma200),
+                ("GM", norm_weights.gross_margin_pre),
+                ("DTC", norm_weights.dtc_pre),
+            ]
+            if val > 0
+        ]
+        st.caption("**Normalized:** " + " | ".join(active_parts))
 
     # ------------------------------------------------------------------
     # Live Filtering & Scoring
@@ -208,7 +222,6 @@ def main() -> None:
         st.warning("No events pass the current gatekeeper filters. Loosen your sidebar constraints.")
         st.stop()
 
-    # Tag Top-N per calendar quarter
     scored_df = scored_df.sort_values(
         ["calendar_quarter", "composite_score"], ascending=[True, False]
     ).reset_index(drop=True)
@@ -312,7 +325,6 @@ def main() -> None:
 
     with col_right:
         st.subheader(f"2. Return Distribution: Top-{top_n}/Q vs. Rest of Universe")
-        # Clip extreme display tails at [-50%, +60%] for clean visual comparison
         top_vals = (top_df[target_col] * 100.0).clip(-50, 60)
         rest_vals = (rest_df[target_col] * 100.0).clip(-50, 60)
 
@@ -368,134 +380,4 @@ def main() -> None:
 
     season_rows = []
     for q in selected_quarters:
-        q_all = scored_df[scored_df["calendar_quarter"] == q]
-        q_top = top_df[top_df["calendar_quarter"] == q]
-        if q_all.empty:
-            continue
-        season_rows.append(
-            {
-                "calendar_quarter": q,
-                "top_hit_15": 100.0 * float((q_top[target_col] > 0.15).mean()) if not q_top.empty else 0.0,
-                "base_hit_15": 100.0 * float((q_all[target_col] > 0.15).mean()),
-                "top_n_count": len(q_top),
-            }
-        )
-
-    season_df = pd.DataFrame(season_rows)
-    fig_stab = go.Figure()
-    fig_stab.add_trace(
-        go.Bar(
-            x=season_df["calendar_quarter"],
-            y=season_df["top_hit_15"],
-            name=f"Top-{top_n} > +15% Hit Rate",
-            marker_color="#2563eb",
-            customdata=season_df["top_n_count"],
-            hovertemplate="<b>%{x}</b><br>Top-N > +15%: %{y:.1f}%<br>Events: %{customdata}<extra></extra>",
-        )
-    )
-    fig_stab.add_trace(
-        go.Scatter(
-            x=season_df["calendar_quarter"],
-            y=season_df["base_hit_15"],
-            name="Universe Baseline > +15%",
-            mode="lines+markers",
-            line=dict(color="#f59e0b", width=2.5),
-            hovertemplate="<b>%{x}</b><br>Baseline > +15%: %{y:.1f}%<extra></extra>",
-        )
-    )
-    fig_stab.update_layout(
-        xaxis_title="Calendar Quarter",
-        yaxis_title="> +15% Hit Rate (%)",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        margin=dict(l=20, r=20, t=40, b=20),
-        height=380,
-    )
-    st.plotly_chart(fig_stab, width="stretch")
-
-    # ------------------------------------------------------------------
-    # Data Explorer Table
-    # ------------------------------------------------------------------
-    st.divider()
-    st.subheader("4. Historical Events Explorer")
-
-    f1, f2, f3 = st.columns([2, 2, 1])
-    with f1:
-        ticker_filter = st.text_input("Filter by Ticker (comma-separated, e.g. NVDA, SMCI)", "")
-    with f2:
-        quarter_filter = st.multiselect(
-            "Filter by Calendar Quarter",
-            options=selected_quarters,
-            default=[],
-        )
-    with f3:
-        only_top_n = st.checkbox(f"Only Top-{top_n} / Q", value=True)
-
-    table_df = top_df.copy() if only_top_n else scored_df.copy()
-
-    if ticker_filter.strip():
-        wanted = {t.strip().upper() for t in ticker_filter.split(",") if t.strip()}
-        table_df = table_df[table_df["ticker"].isin(wanted)]
-
-    if quarter_filter:
-        table_df = table_df[table_df["calendar_quarter"].isin(quarter_filter)]
-
-    display_cols = [
-        "ticker",
-        "earnings_date",
-        "calendar_quarter",
-        "timing",
-        "composite_score",
-        "score_quintile",
-        "drawdown_6m",
-        "dist_sma200",
-        "gross_margin_pre",
-        "upside_pop_count_8q",
-        "median_abs_move_8q",
-        target_col,
-        "tail_multiple",
-    ]
-    if has_dtc:
-        display_cols.insert(display_cols.index("median_abs_move_8q"), "dtc_pre")
-
-    view_df = (
-        table_df[display_cols]
-        .sort_values("composite_score", ascending=False)
-        .head(500)
-        .copy()
-    )
-
-    # Format decimals as percentages for readability
-    pct_cols = ["drawdown_6m", "dist_sma200", "gross_margin_pre", "median_abs_move_8q", target_col]
-    for col in pct_cols:
-        if col in view_df.columns:
-            view_df[col] = view_df[col] * 100.0
-
-    view_df["earnings_date"] = view_df["earnings_date"].dt.strftime("%Y-%m-%d")
-
-    col_config = {
-        "ticker": st.column_config.TextColumn("Ticker"),
-        "earnings_date": st.column_config.TextColumn("Earnings Date"),
-        "calendar_quarter": st.column_config.TextColumn("Quarter"),
-        "timing": st.column_config.TextColumn("Timing"),
-        "composite_score": st.column_config.NumberColumn("Score", format="%.1f"),
-        "score_quintile": st.column_config.TextColumn("Quintile"),
-        "drawdown_6m": st.column_config.NumberColumn("6m DD (%)", format="%.1f%%"),
-        "dist_sma200": st.column_config.NumberColumn("Dist SMA200 (%)", format="%.1f%%"),
-        "gross_margin_pre": st.column_config.NumberColumn("Gross Margin (%)", format="%.1f%%"),
-        "upside_pop_count_8q": st.column_config.NumberColumn("Upside Pops (8Q)", format="%.0f"),
-        "dtc_pre": st.column_config.NumberColumn("DTC", format="%.1f"),
-        "median_abs_move_8q": st.column_config.NumberColumn("Med Abs Move (%)", format="%.1f%%"),
-        target_col: st.column_config.NumberColumn(TARGET_LABELS[target_col], format="%+.1f%%"),
-        "tail_multiple": st.column_config.NumberColumn("Tail Multiple (x)", format="%.2fx"),
-    }
-
-    st.dataframe(
-        view_df,
-        column_config=col_config,
-        width="stretch",
-        hide_index=True,
-    )
-
-
-if __name__ == "__main__":
-    main()
+        q_all = scored_df
