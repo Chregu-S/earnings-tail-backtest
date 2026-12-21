@@ -28,18 +28,21 @@ class GatekeeperConfig:
     min_prior_quarters: int = 4
     min_rv_20d: Optional[float] = None
     max_rv_20d: Optional[float] = None
-    min_drawdown_6m: Optional[float] = None  # e.g. -0.80 (floor)
-    max_drawdown_6m: Optional[float] = None  # e.g. -0.05 (must be at least 5% off high)
+    min_drawdown_6m: Optional[float] = None
+    max_drawdown_6m: Optional[float] = None
     exclude_inferred_timing: bool = False
 
 
 @dataclass
 class ScoreWeights:
-    drawdown_6m: float = 0.25         # More negative -> higher score
-    dist_sma200: float = 0.20         # More negative -> higher score
-    gross_margin_pre: float = 0.20    # Higher -> higher score
-    upside_pop_count_8q: float = 0.20 # Higher -> higher score
-    dtc_pre: float = 0.15             # Higher -> higher score (auto-skipped if NaN)
+    drawdown_6m: float = 0.25          # More negative -> higher score
+    dist_sma200: float = 0.00          # More negative -> higher score
+    gross_margin_pre: float = 0.00     # Higher -> higher score
+    upside_pop_count_8q: float = 0.25  # Higher -> higher score
+    eps_beat_count_4q: float = 0.20    # More prior EPS beats -> higher score
+    vol_compression_pre: float = 0.15  # Lower (tighter coil) -> higher score
+    ret_20d_pre: float = 0.15          # More negative (pre-earnings selloff) -> higher score
+    dtc_pre: float = 0.00              # Higher -> higher score (auto-skipped if NaN)
 
 
 # Feature direction: +1 means higher raw value -> higher score; -1 means lower/more negative -> higher score
@@ -48,6 +51,9 @@ FEATURE_DIRECTIONS: dict[str, int] = {
     "dist_sma200": -1,
     "gross_margin_pre": 1,
     "upside_pop_count_8q": 1,
+    "eps_beat_count_4q": 1,
+    "vol_compression_pre": -1,
+    "ret_20d_pre": -1,
     "dtc_pre": 1,
 }
 
@@ -91,6 +97,9 @@ def compute_composite_score(df: pd.DataFrame, weights: ScoreWeights) -> pd.DataF
         "dist_sma200": weights.dist_sma200,
         "gross_margin_pre": weights.gross_margin_pre,
         "upside_pop_count_8q": weights.upside_pop_count_8q,
+        "eps_beat_count_4q": weights.eps_beat_count_4q,
+        "vol_compression_pre": weights.vol_compression_pre,
+        "ret_20d_pre": weights.ret_20d_pre,
         "dtc_pre": weights.dtc_pre,
     }
 
@@ -104,7 +113,6 @@ def compute_composite_score(df: pd.DataFrame, weights: ScoreWeights) -> pd.DataF
             continue
 
         direction = FEATURE_DIRECTIONS[col]
-        # Rank within each calendar_quarter: higher directional value -> higher percentile (0..1)
         oriented = out[col] * direction
         pct_rank = oriented.groupby(out["calendar_quarter"]).rank(pct=True, method="average")
 
@@ -118,7 +126,6 @@ def compute_composite_score(df: pd.DataFrame, weights: ScoreWeights) -> pd.DataF
         np.nan,
     )
 
-    # Assign Q1 (lowest) to Q5 (highest) within each calendar quarter
     q_pct = out.groupby("calendar_quarter")["composite_score"].rank(pct=True, method="first")
     out["score_quintile"] = pd.cut(
         q_pct,
